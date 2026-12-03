@@ -471,8 +471,8 @@ class KaloriHarianController extends Controller
             throw new HttpException(401, "Sesi telah kedaluwarsa. Silakan masuk kembali.");
         }
 
-        $month = $request->query('month');
-        $year = $request->query('year');
+        $month = $request->query('month') ?? $request->query('bulan');
+        $year = $request->query('year') ?? $request->query('tahun');
 
         if ($month === null || !is_numeric($month) || (int) $month < 1 || (int) $month > 12) {
             throw new HttpException(422, "Bulan laporan harus di antara 1 dan 12");

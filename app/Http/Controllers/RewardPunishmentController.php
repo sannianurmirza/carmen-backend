@@ -74,12 +74,9 @@ class RewardPunishmentController extends Controller
             $startDate = $p->tanggal_mulai instanceof Carbon ? $p->tanggal_mulai->toDateString() : (string)$p->tanggal_mulai;
             $endDate = $p->tanggal_selesai instanceof Carbon ? $p->tanggal_selesai->toDateString() : (string)$p->tanggal_selesai;
 
-            $punRep = LaporanPunishmentBulanan::where('periode_mulai', $startDate)
-                ->where('periode_selesai', $endDate)
-                ->where('status', 'final')
-                ->first();
+            $punRep = $this->rpService->findPunishmentReportForPeriod($startDate, $endDate);
 
-            $punishmentSourceStatus = (strtoupper($p->status) === 'FINAL' || $punRep)
+            $punishmentSourceStatus = (strtoupper($p->status) === 'FINAL' || ($punRep && strtolower($punRep->status) === 'final'))
                 ? 'FINAL'
                 : 'DRAFT / PREVIEW';
 

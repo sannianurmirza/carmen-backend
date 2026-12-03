@@ -78,7 +78,10 @@ class PunishmentMonthlyController extends Controller
             $orders = LaporanPunishmentCateringOrder::where('laporan_id', $existingReport->id)->get();
             foreach ($orders as $o) {
                 $customOrders[$o->catering_id] = [$o->jumlah_order_pagi, $o->jumlah_order_malam];
-                $customKebersihan[$o->catering_id] = [$o->kebersihan_kondisi, $o->kebersihan_score];
+                // Jika di draf lama masih belum_dinilai atau kosong, biarkan null agar ditarik otomatis dari log harian
+                if ($o->kebersihan_kondisi && $o->kebersihan_kondisi !== 'belum_dinilai') {
+                    $customKebersihan[$o->catering_id] = [$o->kebersihan_kondisi, $o->kebersihan_score];
+                }
             }
         }
 
@@ -546,6 +549,22 @@ class PunishmentMonthlyController extends Controller
         $report->finalized_by = $userId;
         $report->updated_at = $now;
         $report->save();
+
+        // Otomatis sinkronkan data ke periode Reward & Punishment (draft) yang cocok
+        try {
+            $rpService = app(\App\Services\RewardPunishmentService::class);
+            $matchingPeriods = \App\Models\RewardPunishmentPeriod::where('status', '!=', 'FINAL')->get();
+            foreach ($matchingPeriods as $rpPeriod) {
+                $pStart = $rpPeriod->tanggal_mulai instanceof Carbon ? $rpPeriod->tanggal_mulai->toDateString() : (string)$rpPeriod->tanggal_mulai;
+                $pEnd = $rpPeriod->tanggal_selesai instanceof Carbon ? $rpPeriod->tanggal_selesai->toDateString() : (string)$rpPeriod->tanggal_selesai;
+                $matched = $rpService->findPunishmentReportForPeriod($pStart, $pEnd);
+                if ($matched && $matched->id === $report->id) {
+                    $rpService->syncOperationalData($rpPeriod->id, preserveManualInputs: true);
+                }
+            }
+        } catch (\Throwable $e) {
+            \Log::warning("Gagal auto-sync Reward & Punishment saat finalisasi punishment: " . $e->getMessage());
+        }
 
         return response()->json([
             'id' => $report->id,

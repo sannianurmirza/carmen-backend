@@ -73,6 +73,11 @@ class KebersihanKantinDailyAssessment extends Model
         );
     }
 
+    public function getMelanggarDisiplinAttribute(): bool
+    {
+        return $this->hasDisciplineViolation();
+    }
+
     public function derivedScorePreview(): float
     {
         if ($this->hasDisciplineViolation()) {

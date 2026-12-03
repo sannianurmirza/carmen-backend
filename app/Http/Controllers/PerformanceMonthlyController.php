@@ -386,6 +386,23 @@ class PerformanceMonthlyController extends Controller
         $report->updated_at = $now;
         $report->save();
 
+        // Otomatis sinkronkan data performa ke periode Reward & Punishment (draft) yang cocok
+        try {
+            $rpService = app(\App\Services\RewardPunishmentService::class);
+            $matchingPeriods = \App\Models\RewardPunishmentPeriod::where('status', '!=', 'FINAL')->get();
+            $sDate = $report->periode_mulai instanceof Carbon ? $report->periode_mulai->toDateString() : (string)$report->periode_mulai;
+            $eDate = $report->periode_selesai instanceof Carbon ? $report->periode_selesai->toDateString() : (string)$report->periode_selesai;
+            foreach ($matchingPeriods as $rpPeriod) {
+                $pStart = $rpPeriod->tanggal_mulai instanceof Carbon ? $rpPeriod->tanggal_mulai->toDateString() : (string)$rpPeriod->tanggal_mulai;
+                $pEnd = $rpPeriod->tanggal_selesai instanceof Carbon ? $rpPeriod->tanggal_selesai->toDateString() : (string)$rpPeriod->tanggal_selesai;
+                if ($sDate <= $pEnd && $eDate >= $pStart) {
+                    $rpService->syncOperationalData($rpPeriod->id, preserveManualInputs: true);
+                }
+            }
+        } catch (\Throwable $e) {
+            \Log::warning("Gagal auto-sync Reward & Punishment saat finalisasi performance: " . $e->getMessage());
+        }
+
         return response()->json([
             'id' => $report->id,
             'status' => 'final',

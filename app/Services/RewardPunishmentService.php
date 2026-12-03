@@ -210,8 +210,8 @@ class RewardPunishmentService
                 $sKebrPagi = (float)($dKebr['pengurangan_poin_pagi'] ?? $dKebr['punishment_pagi'] ?? 0.0);
                 $sKebrMalam = (float)($dKebr['pengurangan_poin_malam'] ?? $dKebr['punishment_malam'] ?? 0.0);
 
-                $totPagi = (float)($c['total_punishment_pagi'] ?? $c['punishment_pagi'] ?? ($sTerlPagi + $sKelyPagi + $sKaloPagi + $sKompPagi + $sAudtPagi));
-                $totMalam = (float)($c['total_punishment_malam'] ?? $c['punishment_malam'] ?? ($sTerlMalam + $sKelyMalam + $sKaloMalam + $sKompMalam + $sAudtMalam));
+                $totPagi = (float)($c['total_punishment_pagi'] ?? $c['punishment_pagi'] ?? ($sTerlPagi + $sKelyPagi + $sKaloPagi + $sKompPagi + $sAudtPagi + $sKebrPagi));
+                $totMalam = (float)($c['total_punishment_malam'] ?? $c['punishment_malam'] ?? ($sTerlMalam + $sKelyMalam + $sKaloMalam + $sKompMalam + $sAudtMalam + $sKebrMalam));
 
                 $vendors[$cid] = [
                     'catering_id' => $cid,
@@ -269,8 +269,8 @@ class RewardPunishmentService
                 $sKebrPagi = (float)($dKebr['punishment_pagi'] ?? $dKebr['pengurangan_poin_pagi'] ?? 0.0);
                 $sKebrMalam = (float)($dKebr['punishment_malam'] ?? $dKebr['pengurangan_poin_malam'] ?? 0.0);
 
-                $totPagi = $sTerlPagi + $sKelyPagi + $sKaloPagi + $sKompPagi + $sAudtPagi;
-                $totMalam = $sTerlMalam + $sKelyMalam + $sKaloMalam + $sKompMalam + $sAudtMalam;
+                $totPagi = $sTerlPagi + $sKelyPagi + $sKaloPagi + $sKompPagi + $sAudtPagi + $sKebrPagi;
+                $totMalam = $sTerlMalam + $sKelyMalam + $sKaloMalam + $sKompMalam + $sAudtMalam + $sKebrMalam;
 
                 $vendors[$cid] = [
                     'catering_id' => $cid,
@@ -304,6 +304,61 @@ class RewardPunishmentService
             'vendors' => $vendors,
             'raw' => $payload,
         ];
+    }
+
+    /**
+     * Mencari LaporanPunishmentBulanan yang sesuai dengan periode (exact match atau overlap siklus).
+     */
+    public function findPunishmentReportForPeriod(string $startDate, string $endDate): ?LaporanPunishmentBulanan
+    {
+        // 1. Exact match status final
+        $exactFinal = LaporanPunishmentBulanan::where('periode_mulai', $startDate)
+            ->where('periode_selesai', $endDate)
+            ->where('status', 'final')
+            ->orderBy('created_at', 'desc')
+            ->first();
+        if ($exactFinal) {
+            return $exactFinal;
+        }
+
+        // 2. Overlap match status final (toleransi perbedaan batas tanggal siklus +/- 5 hari)
+        $sCarbon = Carbon::parse($startDate);
+        $eCarbon = Carbon::parse($endDate);
+
+        $overlapFinal = LaporanPunishmentBulanan::where('status', 'final')
+            ->where('periode_mulai', '<=', $eCarbon->copy()->subDays(5)->toDateString())
+            ->where('periode_selesai', '>=', $sCarbon->copy()->addDays(5)->toDateString())
+            ->orderBy('created_at', 'desc')
+            ->first();
+        if ($overlapFinal) {
+            return $overlapFinal;
+        }
+
+        // 3. Fallback berdasarkan bulan dan tahun siklus (status final)
+        $midDate = $sCarbon->copy()->addDays(15);
+        $monthFinal = LaporanPunishmentBulanan::where('status', 'final')
+            ->where('bulan_laporan', $midDate->month)
+            ->where('tahun_laporan', $midDate->year)
+            ->orderBy('created_at', 'desc')
+            ->first();
+        if ($monthFinal) {
+            return $monthFinal;
+        }
+
+        // 4. Exact match status apa saja (draft)
+        $exactAny = LaporanPunishmentBulanan::where('periode_mulai', $startDate)
+            ->where('periode_selesai', $endDate)
+            ->orderBy('created_at', 'desc')
+            ->first();
+        if ($exactAny) {
+            return $exactAny;
+        }
+
+        // 5. Overlap match status apa saja
+        return LaporanPunishmentBulanan::where('periode_mulai', '<=', $eCarbon->copy()->subDays(5)->toDateString())
+            ->where('periode_selesai', '>=', $sCarbon->copy()->addDays(5)->toDateString())
+            ->orderBy('created_at', 'desc')
+            ->first();
     }
 
     /**
@@ -346,15 +401,8 @@ class RewardPunishmentService
             }
         }
 
-        // 2. Cari LaporanPunishmentBulanan exact period
-        $punishmentReport = LaporanPunishmentBulanan::where('periode_mulai', $startDate)
-            ->where('periode_selesai', $endDate)
-            ->where('status', 'final')
-            ->orderBy('created_at', 'desc')
-            ->first() ?? LaporanPunishmentBulanan::where('periode_mulai', $startDate)
-            ->where('periode_selesai', $endDate)
-            ->orderBy('created_at', 'desc')
-            ->first();
+        // 2. Cari LaporanPunishmentBulanan (exact atau overlap siklus)
+        $punishmentReport = $this->findPunishmentReportForPeriod($startDate, $endDate);
 
         $punishmentSourceStatus = ($punishmentReport && strtolower($punishmentReport->status) === 'final')
             ? 'FINAL'
@@ -398,7 +446,8 @@ class RewardPunishmentService
                     $item->sanksi_kalori = (float)($v['sanksi_kalori'][$shfKey] ?? 0.0);
                     $item->sanksi_komplain = (float)($v['sanksi_komplain'][$shfKey] ?? 0.0);
                     $item->sanksi_audit = (float)($v['sanksi_audit'][$shfKey] ?? 0.0);
-                    // Sanksi kebersihan: Row 20 manual input, TIDAK ditimpa!
+                    // Sanksi kebersihan: tersinkronisasi dari snapshot Punishment Bulanan
+                    $item->sanksi_kebersihan = (float)($v['sanksi_kebersihan'][$shfKey] ?? 0.0);
                 }
             }
 
@@ -440,13 +489,9 @@ class RewardPunishmentService
         $startDate = $period->tanggal_mulai instanceof Carbon ? $period->tanggal_mulai->toDateString() : (string)$period->tanggal_mulai;
         $endDate = $period->tanggal_selesai instanceof Carbon ? $period->tanggal_selesai->toDateString() : (string)$period->tanggal_selesai;
 
-        $punishmentReport = LaporanPunishmentBulanan::where('periode_mulai', $startDate)
-            ->where('periode_selesai', $endDate)
-            ->where('status', 'final')
-            ->orderBy('created_at', 'desc')
-            ->first();
+        $punishmentReport = $this->findPunishmentReportForPeriod($startDate, $endDate);
 
-        if (!$punishmentReport) {
+        if (!$punishmentReport || strtolower($punishmentReport->status) !== 'final') {
             return [false, "Data Punishment Belum Final", null];
         }
 
@@ -550,6 +595,20 @@ class RewardPunishmentService
         $startDate = $period->tanggal_mulai instanceof Carbon ? $period->tanggal_mulai->toDateString() : (string)$period->tanggal_mulai;
         $endDate = $period->tanggal_selesai instanceof Carbon ? $period->tanggal_selesai->toDateString() : (string)$period->tanggal_selesai;
 
+        // Auto-sync jika draf ini belum memiliki data performa / sanksi tapi laporan final sudah tersedia
+        if (strtoupper($period->status) !== 'FINAL') {
+            $hasPerf = RewardPunishmentCatering::where('period_id', $periodId)->whereNotNull('performa_katering')->exists();
+            $hasSanksi = RewardPunishmentCatering::where('period_id', $periodId)->where('total_sanksi', '>', 0)->exists();
+            if (!$hasPerf || !$hasSanksi) {
+                $punFinal = $this->findPunishmentReportForPeriod($startDate, $endDate);
+                if ($punFinal && strtolower($punFinal->status) === 'final') {
+                    try {
+                        $this->syncOperationalData($periodId, preserveManualInputs: true);
+                    } catch (\Throwable $e) {}
+                }
+            }
+        }
+
         $shiftsData = [];
         foreach (['Pagi', 'Malam'] as $shfName) {
             $shiftRec = RewardPunishmentShift::where('period_id', $periodId)
@@ -620,11 +679,8 @@ class RewardPunishmentService
         if (strtoupper($period->status) === 'FINAL') {
             $punishmentSourceStatus = 'FINAL';
         } else {
-            $punRep = LaporanPunishmentBulanan::where('periode_mulai', $startDate)
-                ->where('periode_selesai', $endDate)
-                ->where('status', 'final')
-                ->first();
-            $punishmentSourceStatus = $punRep ? 'FINAL' : 'DRAFT / PREVIEW';
+            $punRep = $this->findPunishmentReportForPeriod($startDate, $endDate);
+            $punishmentSourceStatus = ($punRep && strtolower($punRep->status) === 'final') ? 'FINAL' : 'DRAFT / PREVIEW';
         }
 
         return [

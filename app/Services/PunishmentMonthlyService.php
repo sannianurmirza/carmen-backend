@@ -619,12 +619,12 @@ class PunishmentMonthlyService
         ];
     }
 
-    public function agregasiKebersihan(?string $kondisi, ?float $customScore, float $orderPagi, float $orderMalam, string $ruleVersion, ?string $shiftBasis = 'total_order'): array
+    public function agregasiKebersihan(?string $kondisi, ?float $customScore, float $orderPagi, float $orderMalam, string $ruleVersion, ?string $shiftBasis = 'total_order', ?array $dailyAgg = null): array
     {
         $kondisiClean = strtolower(trim((string)$kondisi ?: 'belum_dinilai'));
         $score = $this->scorePerformanceKebersihan($kondisiClean, $customScore);
 
-        return [
+        $res = [
             'kondisi' => $kondisiClean,
             'kondisi_label' => $kondisiClean,
             'persentase_punishment' => 0.0, // Kebersihan BUKAN kategori denda Punishment
@@ -639,6 +639,74 @@ class PunishmentMonthlyService
             'total_punishment' => 0.0,
             'score_performance' => $score,
             'is_assessed' => ($score !== null),
+            'source' => $dailyAgg['source'] ?? 'manual',
+            'total_shifts' => $dailyAgg['total_shifts'] ?? 0,
+            'has_daily_data' => $dailyAgg['has_data'] ?? false,
+        ];
+
+        return $res;
+    }
+
+    /**
+     * Mengagregasi data kebersihan harian untuk satu katering dalam rentang tanggal.
+     * Aturan PT JAI: Bukan rata-rata, melainkan mengambil nilai terendah (kesalahan terberat).
+     * Jika ada 8 dan 6, maka yang dipilih adalah 6.
+     */
+    public function resolveKebersihanDailyAggregate(int $cateringId, string $startDate, string $endDate): array
+    {
+        $dailyEntries = \App\Models\KebersihanKantinDailyAssessment::where('catering_id', $cateringId)
+            ->whereDate('tanggal', '>=', $startDate)
+            ->whereDate('tanggal', '<=', $endDate)
+            ->where('status', 'final')
+            ->get();
+
+        if ($dailyEntries->isEmpty()) {
+            return [
+                'has_data' => false,
+                'kondisi' => null,
+                'score' => null,
+                'total_shifts' => 0,
+                'source' => 'none',
+            ];
+        }
+
+        $scores = [];
+        foreach ($dailyEntries as $entry) {
+            $hasViol = (bool)$entry->pelanggaran_rantang_tidak_langsung_masuk_mobil
+                || (bool)$entry->pelanggaran_buka_pilah_rantang_sisa_di_jai
+                || (bool)$entry->pelanggaran_memberi_makan_kucing;
+
+            if ($hasViol) {
+                $scores[] = 4.0;
+            } else {
+                $k = strtolower(trim((string)$entry->kondisi_kebersihan));
+                if ($k === 'bersih') {
+                    $scores[] = 10.0;
+                } elseif ($k === 'tidak_rapi') {
+                    $scores[] = 8.0;
+                } elseif ($k === 'kotor') {
+                    $scores[] = 6.0;
+                } else {
+                    $scores[] = 4.0;
+                }
+            }
+        }
+
+        // Ambil nilai terendah (kesalahan paling berat)
+        $minScore = (float)min($scores);
+        $kondisi = match ((int)$minScore) {
+            10 => 'bersih',
+            8 => 'tidak_rapi',
+            6 => 'kotor',
+            default => 'melanggar'
+        };
+
+        return [
+            'has_data' => true,
+            'kondisi' => $kondisi,
+            'score' => $minScore,
+            'total_shifts' => count($scores),
+            'source' => 'daily_log',
         ];
     }
 
@@ -794,6 +862,13 @@ class PunishmentMonthlyService
             $kebersihanKondisi = $cfg['kebersihan_kondisi'] ?? null;
             $kebersihanScore = isset($cfg['kebersihan_score']) && $cfg['kebersihan_score'] !== null ? (float)$cfg['kebersihan_score'] : null;
 
+            // Integrasi Kebersihan: jika belum ada input manual di confMap, tarik otomatis dari log harian (nilai terendah)
+            $dailyAgg = $this->resolveKebersihanDailyAggregate($c->id, $startDate, $endDate);
+            if (($kebersihanKondisi === null || $kebersihanKondisi === 'belum_dinilai') && $dailyAgg['has_data']) {
+                $kebersihanKondisi = $dailyAgg['kondisi'];
+                $kebersihanScore = $dailyAgg['score'];
+            }
+
             $singleCustomOrder = null;
             if (isset($cfg['jumlah_order_pagi']) && isset($cfg['jumlah_order_malam'])) {
                 $singleCustomOrder = [$c->id => [$cfg['jumlah_order_pagi'], $cfg['jumlah_order_malam']]];
@@ -819,7 +894,7 @@ class PunishmentMonthlyService
             $dKalori = $this->agregasiKalori($c->id, $startDate, $endDate, $opagi, $omalam, $effectiveVer);
 
             // 6. Kebersihan
-            $dKebersihan = $this->agregasiKebersihan($kebersihanKondisi, $kebersihanScore, $opagi, $omalam, $effectiveVer, $sbKebersihan);
+            $dKebersihan = $this->agregasiKebersihan($kebersihanKondisi, $kebersihanScore, $opagi, $omalam, $effectiveVer, $sbKebersihan, $dailyAgg);
 
             // Total Skor Performance
             if ($dKebersihan['score_performance'] === null) {
@@ -926,6 +1001,62 @@ class PunishmentMonthlyService
         $eDate = Carbon::parse($endDate);
         $namaPeriode = sprintf('%d %s %d - %d %s %d', $sDate->day, $sDate->translatedFormat('F'), $sDate->year, $eDate->day, $eDate->translatedFormat('F'), $eDate->year);
 
+        $totalCats = count($laporanCaterings);
+
+        $terlambatCount = (int)array_sum(array_map(fn($c) => $c['keterlambatan']['jumlah_kejadian'] ?? 0, $laporanCaterings));
+        $kelayakanCats = count(array_filter($laporanCaterings, fn($c) => !empty($c['menu_kelayakan']['has_data'])));
+        $kelayakanReports = (int)array_sum(array_map(fn($c) => $c['menu_kelayakan']['total_laporan'] ?? 0, $laporanCaterings));
+        $auditCats = count(array_filter($laporanCaterings, fn($c) => !empty($c['hasil_audit']['has_data'])));
+        $auditCount = (int)array_sum(array_map(fn($c) => $c['hasil_audit']['total_audit'] ?? 0, $laporanCaterings));
+        $kaloriCats = count(array_filter($laporanCaterings, fn($c) => !empty($c['jumlah_kalori']['has_data']) || !empty($c['jumlah_kalori']['pencapaian']['has_data'])));
+        $kaloriCount = (int)array_sum(array_map(fn($c) => $c['jumlah_kalori']['pencapaian']['jumlah_pengiriman'] ?? 0, $laporanCaterings));
+        $komplainCount = (int)array_sum(array_map(fn($c) => $c['jumlah_komplain']['jumlah_komplain'] ?? 0, $laporanCaterings));
+        $orderCats = count(array_filter($laporanCaterings, fn($c) => !empty($c['order_source']['is_complete'])));
+        $kebersihanCats = count(array_filter($laporanCaterings, fn($c) => !empty($c['kebersihan']['is_assessed'])));
+
+        $completeness = [
+            'keterlambatan' => [
+                'count' => $terlambatCount,
+                'caterings_count' => $totalCats,
+                'status' => 'Tersedia',
+            ],
+            'kelayakan' => [
+                'count' => $kelayakanReports,
+                'caterings_count' => $kelayakanCats,
+                'status' => $kelayakanCats > 0 ? 'Tersedia' : 'Tidak Ada Data',
+            ],
+            'audit' => [
+                'count' => $auditCount,
+                'caterings_count' => $auditCats,
+                'status' => $auditCats >= $totalCats ? 'Tersedia' : ($auditCats > 0 ? 'Belum Lengkap' : 'Tidak Ada Data'),
+            ],
+            'kalori' => [
+                'count' => $kaloriCount,
+                'caterings_count' => $kaloriCats,
+                'status' => $kaloriCats > 0 ? 'Tersedia' : 'Tidak Ada Data',
+            ],
+            'komplain' => [
+                'count' => $komplainCount,
+                'caterings_count' => $totalCats,
+                'status' => 'Tersedia',
+            ],
+            'order' => [
+                'count' => (int)array_sum(array_map(fn($c) => $c['total_order'] ?? 0, $laporanCaterings)),
+                'caterings_count' => $orderCats,
+                'status' => $orderCats === $totalCats ? 'Tersedia' : 'Belum Lengkap',
+                'is_complete' => $orderCats === $totalCats,
+                'total' => $totalCats,
+            ],
+            'kebersihan' => [
+                'count' => (int)array_sum(array_map(fn($c) => $c['kebersihan']['total_shifts'] ?? 0, $laporanCaterings)),
+                'caterings_count' => $kebersihanCats,
+                'status' => $kebersihanCats === $totalCats ? 'Tersedia' : 'Belum Lengkap',
+            ],
+        ];
+
+        $isOrderComplete = ($orderCats === $totalCats);
+        $incompleteOrderCaterings = array_values(array_map(fn($c) => $c['catering_nama'], array_filter($laporanCaterings, fn($c) => empty($c['order_source']['is_complete']))));
+
         return [
             'nama_periode' => $namaPeriode,
             'start_date' => $startDate,
@@ -942,8 +1073,12 @@ class PunishmentMonthlyService
                 'audit' => $sbAudit,
                 'kebersihan' => $sbKebersihan,
             ],
+            'completeness' => $completeness,
             'audit_completeness' => $auditCompleteness,
+            'is_order_complete' => $isOrderComplete,
+            'incomplete_order_caterings' => $incompleteOrderCaterings,
             'caterings' => $laporanCaterings,
+            'resum' => $laporanCaterings,
         ];
     }
 }

@@ -368,7 +368,10 @@ class PerformanceMonthlyService
                         'note' => "Penilaian Kebersihan masih berstatus '{$legacy->status}', belum final.",
                     ];
                 }
-                $hasViol = (bool)$legacy->melanggar_disiplin;
+                $hasViol = (bool)$legacy->melanggar_disiplin
+                    || (bool)($legacy->pelanggaran_rantang_tidak_langsung_masuk_mobil ?? false)
+                    || (bool)($legacy->pelanggaran_buka_pilah_rantang_sisa_di_jai ?? false)
+                    || (bool)($legacy->pelanggaran_memberi_makan_kucing ?? false);
                 $score = $this->deriveKebersihanScore($legacy->kondisi_kebersihan, $hasViol);
                 return [
                     'score' => $score,
@@ -399,7 +402,10 @@ class PerformanceMonthlyService
             } elseif ($entry->status !== 'final') {
                 $draftShifts[] = "{$target['tanggal']} Shift {$target['shift']}";
             } else {
-                $hasViol = (bool)$entry->melanggar_disiplin;
+                $hasViol = (bool)$entry->melanggar_disiplin
+                    || (bool)($entry->pelanggaran_rantang_tidak_langsung_masuk_mobil ?? false)
+                    || (bool)($entry->pelanggaran_buka_pilah_rantang_sisa_di_jai ?? false)
+                    || (bool)($entry->pelanggaran_memberi_makan_kucing ?? false);
                 $finalScores[] = $this->deriveKebersihanScore($entry->kondisi_kebersihan, $hasViol);
             }
         }
@@ -411,15 +417,25 @@ class PerformanceMonthlyService
         $isComplete = ($totalMissing === 0 && $totalDraft === 0 && $totalFinal > 0);
 
         if ($isComplete) {
-            $avgScore = round(array_sum($finalScores) / (float)$totalFinal, 2);
+            // Aturan CARMEN PT JAI: Bukan rata-rata, melainkan worst-case / nilai terendah dari semua shift di bulan tersebut
+            $minScore = (float)min($finalScores);
+            $worstKondisi = match ((int)$minScore) {
+                10 => 'bersih',
+                8 => 'tidak_rapi',
+                6 => 'kotor',
+                default => 'melanggar'
+            };
             return [
-                'score' => $avgScore,
+                'score' => $minScore,
                 'max_score' => 10.0,
                 'has_data' => true,
                 'is_complete' => true,
                 'status' => 'final',
-                'raw_value' => $avgScore,
-                'raw_label' => sprintf('Rata-rata %d shift: %.2f', $totalFinal, $avgScore),
+                'raw_value' => $minScore,
+                'kondisi' => $worstKondisi,
+                'kondisi_kebersihan' => $worstKondisi,
+                'melanggar_disiplin' => ($minScore === 4.0),
+                'raw_label' => sprintf('Skor terendah dari %d shift: %.2f (%s)', $totalFinal, $minScore, ucfirst($worstKondisi)),
             ];
         }
 

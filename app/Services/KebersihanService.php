@@ -9,6 +9,10 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class KebersihanService
 {
+    public function __construct(
+        protected OperationalLockService $lockService
+    ) {}
+
     public static function deriveScore(string $kondisi, bool $hasDisciplineViolation): float
     {
         if ($hasDisciplineViolation) {
@@ -55,6 +59,9 @@ class KebersihanService
         $shift = self::normalizeShift($data['shift'] ?? '');
         $kondisi = self::normalizeKondisi($data['kondisi_kebersihan'] ?? '');
         $tanggal = substr(trim((string) $data['tanggal']), 0, 10);
+
+        // Operational Lock Check
+        $this->lockService->validateOperationalDataNotLocked($catering->id, $tanggal, 'Pencatatan/perubahan kebersihan kantin');
 
         $viol1 = !empty($data['pelanggaran_rantang_tidak_langsung_masuk_mobil']);
         $viol2 = !empty($data['pelanggaran_buka_pilah_rantang_sisa_di_jai']);
@@ -167,6 +174,8 @@ class KebersihanService
         if ($rec->status === 'final') {
             throw new HttpException(400, "Penilaian kebersihan harian yang sudah Final terkunci dan tidak dapat dihapus demi integritas audit histori");
         }
+
+        $this->lockService->validateOperationalDataNotLocked($rec->catering_id, $rec->tanggal, 'Penghapusan data kebersihan kantin');
 
         $rec->delete();
         return ["message" => "Penilaian kebersihan harian berhasil dihapus", "id" => $entryId];
