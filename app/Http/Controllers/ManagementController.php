@@ -717,6 +717,16 @@ class ManagementController extends Controller
             'Audit' => 0,
         ];
 
+        // Komponen punishment memakai pengurangan_poin_pagi/malam, bukan key total per domain.
+        $componentPunishment = static function (array $catering, string $componentKey): float {
+            $component = $catering[$componentKey] ?? [];
+            return round(
+                (float) ($component['pengurangan_poin_pagi'] ?? 0.0)
+                + (float) ($component['pengurangan_poin_malam'] ?? 0.0),
+                2
+            );
+        };
+
         foreach ($caterings as $c) {
             $cid = (int) $c['catering_id'];
             if ($cateringId && $cateringId > 0 && $cid !== $cateringId) {
@@ -724,12 +734,12 @@ class ManagementController extends Controller
             }
 
             $cName = $c['catering_nama'] ?? "Katering #{$cid}";
-            $sTerlambat = (float) ($c['keterlambatan']['total_punishment'] ?? 0);
-            $sKelayakan = (float) ($c['kelayakan']['total_punishment'] ?? 0);
-            $sKalori = (float) ($c['kalori']['total_punishment'] ?? 0);
-            $sKomplain = (float) ($c['komplain']['total_punishment'] ?? 0);
-            $sAudit = (float) ($c['audit']['total_punishment'] ?? 0);
-            $totCateringSanksi = (float) ($c['total_punishment'] ?? ($sTerlambat + $sKelayakan + $sKalori + $sKomplain + $sAudit));
+            $sTerlambat = $componentPunishment($c, 'keterlambatan');
+            $sKelayakan = $componentPunishment($c, 'menu_kelayakan');
+            $sKalori = $componentPunishment($c, 'jumlah_kalori');
+            $sKomplain = $componentPunishment($c, 'jumlah_komplain');
+            $sAudit = $componentPunishment($c, 'hasil_audit');
+            $totCateringSanksi = round((float) ($c['total_punishment'] ?? ($sTerlambat + $sKelayakan + $sKalori + $sKomplain + $sAudit)), 2);
 
             $domainTotals['Keterlambatan'] += $sTerlambat;
             $domainTotals['Menu/Kelayakan'] += $sKelayakan;
@@ -764,12 +774,12 @@ class ManagementController extends Controller
 
             foreach ($shiftsToProcess as $sh) {
                 $shLower = strtolower($sh);
-                $pTerlambat = (float) ($c['keterlambatan']["punishment_{$shLower}"] ?? 0);
-                $pKelayakan = (float) ($c['kelayakan']["punishment_{$shLower}"] ?? 0);
-                $pKalori = (float) ($c['kalori']["punishment_{$shLower}"] ?? 0);
-                $pKomplain = (float) ($c['komplain']["punishment_{$shLower}"] ?? 0);
-                $pAudit = (float) ($c['audit']["punishment_{$shLower}"] ?? 0);
-                $totSh = $pTerlambat + $pKelayakan + $pKalori + $pKomplain + $pAudit;
+                $pTerlambat = (float) ($c['keterlambatan']["pengurangan_poin_{$shLower}"] ?? 0);
+                $pKelayakan = (float) ($c['menu_kelayakan']["pengurangan_poin_{$shLower}"] ?? 0);
+                $pKalori = (float) ($c['jumlah_kalori']["pengurangan_poin_{$shLower}"] ?? 0);
+                $pKomplain = (float) ($c['jumlah_komplain']["pengurangan_poin_{$shLower}"] ?? 0);
+                $pAudit = (float) ($c['hasil_audit']["pengurangan_poin_{$shLower}"] ?? 0);
+                $totSh = round($pTerlambat + $pKelayakan + $pKalori + $pKomplain + $pAudit, 2);
 
                 $table[] = [
                     'catering_id' => $cid,
@@ -809,7 +819,9 @@ class ManagementController extends Controller
                 'nama_periode' => $r->nama_periode ?: "{$r->bulan_laporan}/{$r->tahun_laporan}",
                 'bulan' => (int) $r->bulan_laporan,
                 'tahun' => (int) $r->tahun_laporan,
-                'total_sanksi' => (int) ($snap['total_sanksi'] ?? 0),
+                'total_sanksi' => round(collect($snap['caterings'] ?? [])->sum(
+                    fn($catering) => (float) ($catering['total_punishment'] ?? 0.0)
+                ), 2),
                 'status' => strtoupper($r->status),
             ];
         })->values()->all();
@@ -835,7 +847,7 @@ class ManagementController extends Controller
                 'available_reports' => $availableReports,
             ],
             'kpi' => [
-                'total_sanksi' => $totalSanksiAll,
+                'total_sanksi' => round($totalSanksiAll, 2),
                 'jumlah_katering_sanksi' => $cateringsDisanksiCount,
                 'domain_terbesar' => $topDomain,
                 'jumlah_laporan_final' => $jumlahFinal,

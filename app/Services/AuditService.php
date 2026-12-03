@@ -46,6 +46,56 @@ class AuditService
         ];
     }
 
+    /**
+     * Resolve audit entries that feed a monthly report.
+     *
+     * Priority:
+     * 1. FINAL audits whose tanggal is inside the report period.
+     * 2. If none, the latest FINAL audit on/before the period end (carry-forward),
+     *    so the report keeps using the latest available audit until a new one exists.
+     *
+     * @return array{entries: \Illuminate\Support\Collection, source: string, is_carried_forward: bool}
+     */
+    public static function resolveFinalAuditsForPeriod(int $cateringId, string $startDate, string $endDate): array
+    {
+        $entries = AuditEntry::where('catering_id', $cateringId)
+            ->whereDate('tanggal', '>=', $startDate)
+            ->whereDate('tanggal', '<=', $endDate)
+            ->whereRaw('LOWER(status) = ?', ['final'])
+            ->orderBy('tanggal')
+            ->orderBy('id')
+            ->get();
+
+        if ($entries->isNotEmpty()) {
+            return [
+                'entries' => $entries,
+                'source' => 'in_period',
+                'is_carried_forward' => false,
+            ];
+        }
+
+        $latest = AuditEntry::where('catering_id', $cateringId)
+            ->whereDate('tanggal', '<=', $endDate)
+            ->whereRaw('LOWER(status) = ?', ['final'])
+            ->orderByDesc('tanggal')
+            ->orderByDesc('id')
+            ->first();
+
+        if ($latest) {
+            return [
+                'entries' => collect([$latest]),
+                'source' => 'carried_forward',
+                'is_carried_forward' => true,
+            ];
+        }
+
+        return [
+            'entries' => collect(),
+            'source' => 'none',
+            'is_carried_forward' => false,
+        ];
+    }
+
     public static function getAuditGrade(float $nilaiAudit): string
     {
         if ($nilaiAudit > 95.0) {
@@ -75,7 +125,7 @@ class AuditService
         $status = $entry->status ?: 'draft';
 
         if ($mode === 'findings_v1') {
-            if ($status === 'final') {
+            if (strtolower((string) $status) === 'final') {
                 $items = AuditEntryItem::where('audit_entry_id', $entry->id)->get();
                 $hasSnapshot = $items->contains(fn($it) => $it->point_snapshot !== null);
 

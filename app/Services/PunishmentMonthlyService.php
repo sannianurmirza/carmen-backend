@@ -10,7 +10,6 @@ use App\Models\KaloriHarian;
 use App\Models\KaloriHarianBahan;
 use App\Models\MinusEntry;
 use App\Models\KomplainCatering;
-use App\Models\AuditEntry;
 use App\Models\AuditKriteria;
 use App\Models\LaporanPunishmentBulanan;
 use App\Models\LaporanPunishmentCateringOrder;
@@ -325,11 +324,8 @@ class PunishmentMonthlyService
 
     public function agregasiAudit(int $cateringId, string $startDate, string $endDate, float $orderPagi, float $orderMalam, string $ruleVersion, ?string $shiftBasis = 'total_order'): array
     {
-        $entries = AuditEntry::where('catering_id', $cateringId)
-            ->whereDate('tanggal', '>=', $startDate)
-            ->whereDate('tanggal', '<=', $endDate)
-            ->where('status', 'final')
-            ->get();
+        $resolved = AuditService::resolveFinalAuditsForPeriod($cateringId, $startDate, $endDate);
+        $entries = $resolved['entries'];
 
         if ($entries->isEmpty()) {
             return [
@@ -351,6 +347,8 @@ class PunishmentMonthlyService
                 'total_punishment' => 0.0,
                 'has_data' => false,
                 'total_audit' => 0,
+                'audit_source' => $resolved['source'],
+                'is_carried_forward' => false,
             ];
         }
 
@@ -392,6 +390,13 @@ class PunishmentMonthlyService
             'total_punishment' => round($punishPagi + $punishMalam, 2),
             'has_data' => true,
             'total_audit' => count($entries),
+            'audit_source' => $resolved['source'],
+            'is_carried_forward' => $resolved['is_carried_forward'],
+            'audit_dates' => $entries->map(function ($e) {
+                return $e->tanggal instanceof \DateTimeInterface
+                    ? $e->tanggal->format('Y-m-d')
+                    : substr((string) $e->tanggal, 0, 10);
+            })->values()->all(),
         ];
     }
 
@@ -883,6 +888,40 @@ class PunishmentMonthlyService
             $laporanCaterings[] = $cateringSnapshot;
         }
 
+        $auditCompleted = [];
+        $auditMissing = [];
+        $auditCarried = [];
+        foreach ($laporanCaterings as $lc) {
+            $audit = $lc['hasil_audit'] ?? [];
+            $item = ['id' => $lc['catering_id'], 'nama' => $lc['catering_nama']];
+            if (!empty($audit['has_data'])) {
+                $auditCompleted[] = $item;
+                if (!empty($audit['is_carried_forward'])) {
+                    $auditCarried[] = $item;
+                }
+            } else {
+                $auditMissing[] = $item;
+            }
+        }
+
+        $auditCompleteness = [
+            'is_complete' => count($auditMissing) === 0,
+            'total_required' => count($laporanCaterings),
+            'total_completed' => count($auditCompleted),
+            'total_missing' => count($auditMissing),
+            'required_caterings' => array_map(fn($lc) => [
+                'id' => $lc['catering_id'],
+                'nama' => $lc['catering_nama'],
+            ], $laporanCaterings),
+            'completed_caterings' => $auditCompleted,
+            'missing_caterings' => $auditMissing,
+            'carried_forward_caterings' => $auditCarried,
+            'title' => 'Data Audit Belum Lengkap',
+            'message' => count($auditMissing) === 0
+                ? 'Seluruh katering telah memiliki Audit final yang berlaku pada periode ini.'
+                : 'Beberapa katering belum memiliki Audit berstatus FINAL pada periode ini.',
+        ];
+
         $sDate = Carbon::parse($startDate);
         $eDate = Carbon::parse($endDate);
         $namaPeriode = sprintf('%d %s %d - %d %s %d', $sDate->day, $sDate->translatedFormat('F'), $sDate->year, $eDate->day, $eDate->translatedFormat('F'), $eDate->year);
@@ -903,6 +942,7 @@ class PunishmentMonthlyService
                 'audit' => $sbAudit,
                 'kebersihan' => $sbKebersihan,
             ],
+            'audit_completeness' => $auditCompleteness,
             'caterings' => $laporanCaterings,
         ];
     }
