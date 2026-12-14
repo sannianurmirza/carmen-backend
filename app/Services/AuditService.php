@@ -502,6 +502,59 @@ class AuditService
         }
 
         $allowedExts = ['jpg', 'jpeg', 'png', 'webp'];
+        $preparedFiles = [];
+        foreach ($photos as $file) {
+            if (!$file instanceof UploadedFile) {
+                continue;
+            }
+
+            $origName = $file->getClientOriginalName() ?: 'foto';
+            if (!$file->isValid()) {
+                $errCode = $file->getError();
+                if ($errCode === UPLOAD_ERR_INI_SIZE || $errCode === UPLOAD_ERR_FORM_SIZE) {
+                    throw new HttpException(400, "Ukuran foto '{$origName}' melebihi batas upload server. Perkecil ukuran foto lalu coba lagi.");
+                }
+                if ($errCode === UPLOAD_ERR_NO_TMP_DIR || $errCode === UPLOAD_ERR_CANT_WRITE) {
+                    throw new HttpException(400, "Direktori sementara upload server tidak tersedia saat memproses '{$origName}'.");
+                }
+                throw new HttpException(400, "Foto '{$origName}' gagal diunggah ({$file->getErrorMessage()}).");
+            }
+
+            $ext = strtolower($file->getClientOriginalExtension());
+            if (!in_array($ext, $allowedExts, true)) {
+                throw new HttpException(400, "Format file '{$origName}' tidak didukung.");
+            }
+
+            $fileSize = (int) $file->getSize();
+            if ($fileSize <= 0) {
+                throw new HttpException(400, "File '{$origName}' kosong atau gagal dibaca.");
+            }
+            if ($fileSize > 5 * 1024 * 1024) {
+                throw new HttpException(400, "Ukuran file '{$origName}' melebihi batas maksimal 5MB.");
+            }
+
+            $realPath = $file->getRealPath();
+            if (!is_string($realPath) || $realPath === '' || !is_file($realPath)) {
+                $realPath = $file->getPathname();
+            }
+            if (!is_string($realPath) || $realPath === '' || !is_file($realPath)) {
+                throw new HttpException(400, "File sementara '{$origName}' tidak dapat diakses untuk verifikasi.");
+            }
+
+            $preparedFiles[] = [
+                'file' => $file,
+                'origName' => $origName,
+                'ext' => $ext,
+                'fileSize' => $fileSize,
+                'mimeType' => $file->getClientMimeType() ?: 'image/jpeg',
+                'sha256' => hash_file('sha256', $realPath),
+            ];
+        }
+
+        if (empty($preparedFiles)) {
+            throw new HttpException(400, 'Setiap temuan wajib memiliki minimal satu foto bukti yang valid.');
+        }
+
         $now = Carbon::now();
         $subDir = 'audit/' . $now->format('Y') . '/' . $now->format('m');
         $targetDiskDir = public_path('uploads/' . $subDir);
@@ -523,23 +576,10 @@ class AuditService
             'updated_at' => $now,
         ]);
 
-        foreach ($photos as $file) {
-            if (!$file instanceof UploadedFile) {
-                continue;
-            }
-            $ext = strtolower($file->getClientOriginalExtension());
-            if (!in_array($ext, $allowedExts, true)) {
-                throw new HttpException(400, "Format file '{$file->getClientOriginalName()}' tidak didukung.");
-            }
-            $fileSize = $file->getSize();
-            if ($fileSize > 5 * 1024 * 1024) {
-                throw new HttpException(400, "Ukuran file '{$file->getClientOriginalName()}' melebihi batas maksimal 5MB.");
-            }
-
-            $origName = $file->getClientOriginalName();
-            $mimeType = $file->getClientMimeType() ?: 'image/jpeg';
-            $sha256 = hash_file('sha256', $file->getRealPath());
-            $cleanExt = $ext === 'jpeg' ? 'jpg' : $ext;
+        foreach ($preparedFiles as $item) {
+            /** @var UploadedFile $file */
+            $file = $item['file'];
+            $cleanExt = $item['ext'] === 'jpeg' ? 'jpg' : $item['ext'];
             $storedFilename = Str::uuid()->toString() . '.' . $cleanExt;
             $relativePath = $subDir . '/' . $storedFilename;
 
@@ -548,11 +588,11 @@ class AuditService
             AuditFindingPhoto::create([
                 'finding_id' => $finding->id,
                 'relative_path' => $relativePath,
-                'original_filename' => $origName,
+                'original_filename' => $item['origName'],
                 'stored_filename' => $storedFilename,
-                'file_size' => $fileSize,
-                'mime_type' => $mimeType,
-                'sha256' => $sha256,
+                'file_size' => $item['fileSize'],
+                'mime_type' => $item['mimeType'],
+                'sha256' => $item['sha256'],
                 'created_at' => $now,
             ]);
         }
